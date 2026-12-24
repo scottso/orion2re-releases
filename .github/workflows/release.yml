@@ -1,0 +1,331 @@
+name: release
+
+# Builds upstream's Mac app from exactly one upstream commit, signs and notarizes it, and publishes it as a
+# disk image. Two kinds of build:
+#
+#  release  Upstream's stable release X.Y.Z. Published as v<X.Y.Z>-mac, marked Latest.
+#  main     The newest commit of upstream's main. Published as the pre-release v<VERSION>-pre-release.<N>.
+#
+# plan (what to build) -> build and test (no secrets) -> sign (waits for the approval of the environment
+# signing) -> publish. The approval is the only one: approving publishes. Source from upstream only ever
+# runs in the build job, which has no secrets and a read-only token; the scripts that handle secrets are
+# this repository's own. See docs/workflows.md.
+
+run-name: >-
+  ${{ inputs.dry_run && 'Dry run: ' || '' }}${{ github.event_name == 'schedule' && (github.event.schedule == '35 3 * * *' && 'release' || 'main') || inputs.kind }} ${{ inputs.version }}
+
+on:
+  # No schedule yet: scottso/orion2re still has its own, and both would build the same thing.
+  # The plan job already understands these two entries (the second one is for releases):
+  # schedule:
+  #   - cron: '30 3 * * *'
+  #   - cron: '35 3 * * *'
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "release: an upstream release. main: the newest commit of upstream's main, as a pre-release"
+        required: true
+        type: choice
+        options: [release, main]
+        default: release
+      version:
+        description: 'release only: the upstream version, for example 2.0.4. Empty: the latest'
+        required: false
+        type: string
+      dry_run:
+        description: 'Dry run: build and test, no signing, no approval, no release'
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+env:
+  UPSTREAM_REPO: orion2re/orion2re
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      todo: ${{ steps.plan.outputs.todo }}
+      kind: ${{ steps.plan.outputs.kind }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      upstream_tag: ${{ steps.plan.outputs.upstream_tag }}
+      cancel: ${{ steps.plan.outputs.cancel }}
+      name_build: ${{ steps.plan.outputs.name_build }}
+      name_sign: ${{ steps.plan.outputs.name_sign }}
+      name_publish: ${{ steps.plan.outputs.name_publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I -m unittest discover -s tests
+      - name: Decide what to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          KIND: ${{ github.event_name == 'schedule' && (github.event.schedule == '35 3 * * *' && 'release' || 'main') || inputs.kind }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          args=(plan --event "$EVENT" --ref "$REF" --kind "$KIND" --repo "$GITHUB_REPOSITORY"
+                --upstream-repo "$UPSTREAM_REPO" --run-id "$RUN_ID" --workflow-file release.yml)
+          [[ -z "$VERSION" ]] || args+=(--version "$VERSION")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 -I tools/release_plan.py "${args[@]}"
+
+  # A newer request replaces one that still waits for approval; an approved run is never touched.
+  supersede:
+    name: Cancel older requests waiting for approval
+    needs: plan
+    if: ${{ needs.plan.outputs.cancel != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_IDS: ${{ needs.plan.outputs.cancel }}
+        run: |
+          for id in $RUN_IDS; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "Bad run id '$id'" >&2; exit 1; }
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)
+            [[ "$status" != waiting ]] || gh run cancel "$id" --repo "$GITHUB_REPOSITORY"
+            echo "Run $id was $status"
+          done
+
+  build:
+    name: ${{ needs.plan.outputs.name_build }}
+    needs: plan
+    if: ${{ needs.plan.outputs.todo == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      zip_sha256: ${{ steps.zip.outputs.sha256 }}
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      UPSTREAM_SHA: ${{ needs.plan.outputs.upstream_sha }}
+      # Never bundle or look at a local game folder.
+      ORION2RE_GAME_DIR: ''
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+      ASAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      CC: /usr/bin/clang
+      CXX: /usr/bin/clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.plan.outputs.upstream_sha }}
+          path: src
+          submodules: recursive
+          persist-credentials: false
+      - name: Check the source
+        working-directory: src
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+          test "$(cat VERSION)" = "$VERSION"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          command -v ninja >/dev/null || brew install ninja
+      - name: Packaging and build-tool tests
+        working-directory: src
+        run: |
+          python3 -m unittest discover -s tests/packaging
+          python3 -m unittest discover -s tests/build_tools
+      - name: Build the tests
+        working-directory: src
+        run: |
+          cmake --preset osx-debug-asan-tests
+          cmake --build --preset osx-debug-asan-tests --parallel -- -k 0
+      - name: Run the tests
+        working-directory: src
+        run: ctest --preset osx-debug-asan-tests --no-tests=error
+      - name: Build the app
+        working-directory: src
+        run: |
+          cmake --preset osx-release
+          cmake --build --preset osx-release --target orion2re-app --parallel
+      - name: Check the app and make an ad hoc disk image
+        id: zip
+        run: |
+          app='src/out/build/Darwin/osx-release/Orion2 Redone.app'
+          trusted/tools/sign_macos_app.sh verify-contents "$app"
+          codesign --verify --strict --deep "$app"
+          trusted/tools/sign_macos_app.sh min-os "$app" x86_64
+          trusted/tools/sign_macos_app.sh min-os "$app" arm64
+          mkdir dist
+          ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl "$app" dist/app.zip
+          trusted/tools/sign_macos_app.sh check-zip dist/app.zip
+          echo "sha256=$(shasum -a 256 dist/app.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          dmg="dist/Orion2-Redone-${TAG#v}-macos-universal2-adhoc.dmg"
+          trusted/tools/sign_macos_app.sh make-dmg "$app" "$dmg"
+          trusted/tools/sign_macos_app.sh check-dmg "$dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-zip
+          path: dist/app.zip
+          if-no-files-found: error
+          retention-days: 30
+      # To try before approving the signing.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ad-hoc-image
+          path: dist/*-adhoc.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: ${{ needs.plan.outputs.name_sign }}
+    needs: [plan, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: signing
+    permissions:
+      contents: read
+    outputs:
+      dmg_sha256: ${{ steps.finish.outputs.sha256 }}
+      min_os_intel: ${{ steps.finish.outputs.min_os_intel }}
+      min_os_arm: ${{ steps.finish.outputs.min_os_arm }}
+    steps:
+      # Nothing from the built source is run here, and the app is never launched.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the signing secrets
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          tools/sign_macos_app.sh require-env MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD \
+            APPLE_TEAM_ID NOTARY_KEY_P8_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-zip
+          path: input
+      - name: Check and unpack the app
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+        run: |
+          test "$(shasum -a 256 input/app.zip | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+          mkdir work dist
+          ditto -x -k input/app.zip work
+          tools/sign_macos_app.sh verify-contents 'work/Orion2 Redone.app'
+      - name: Import the certificate into a temporary keychain
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          export KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          tools/sign_macos_app.sh keychain
+      - name: Sign with the hardened runtime
+        run: tools/sign_macos_app.sh sign 'work/Orion2 Redone.app'
+      - name: Notarize the app, then make, sign and notarize the disk image
+        env:
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          tools/sign_macos_app.sh notarize 'work/Orion2 Redone.app'
+          tools/sign_macos_app.sh make-dmg 'work/Orion2 Redone.app' dist/signed.dmg
+          tools/sign_macos_app.sh sign-dmg dist/signed.dmg
+          tools/sign_macos_app.sh notarize dist/signed.dmg
+      - name: Check the finished disk image
+        id: finish
+        run: |
+          tools/sign_macos_app.sh check-dmg dist/signed.dmg signed
+          min_os_intel=$(tools/sign_macos_app.sh min-os 'work/Orion2 Redone.app' x86_64)
+          min_os_arm=$(tools/sign_macos_app.sh min-os 'work/Orion2 Redone.app' arm64)
+          echo "min_os_intel=$min_os_intel" >> "$GITHUB_OUTPUT"
+          echo "min_os_arm=$min_os_arm" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(shasum -a 256 dist/signed.dmg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-dmg
+          path: dist/signed.dmg
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove the temporary keychain
+        if: always()
+        run: tools/sign_macos_app.sh cleanup
+
+  # The only job that can write to the repository. It holds no secrets and builds nothing.
+  publish:
+    name: ${{ needs.plan.outputs.name_publish }}
+    needs: [plan, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KIND: ${{ needs.plan.outputs.kind }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      UPSTREAM_SHA: ${{ needs.plan.outputs.upstream_sha }}
+      UPSTREAM_TAG: ${{ needs.plan.outputs.upstream_tag }}
+      DMG_SHA256: ${{ needs.sign.outputs.dmg_sha256 }}
+      MIN_OS_INTEL: ${{ needs.sign.outputs.min_os_intel }}
+      MIN_OS_ARM: ${{ needs.sign.outputs.min_os_arm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-dmg
+          path: signed
+      # The tag and the notes are worked out here, after the approval, from the live releases.
+      - name: Tag and notes
+        id: notes
+        run: |
+          test "$(shasum -a 256 signed/signed.dmg | cut -d' ' -f1)" = "$DMG_SHA256"
+          python3 -I tools/release_plan.py notes --kind "$KIND" --repo "$GITHUB_REPOSITORY" --upstream-repo "$UPSTREAM_REPO" \
+            --version "$VERSION" --upstream-sha "$UPSTREAM_SHA" --upstream-tag "$UPSTREAM_TAG" --app-sha "$GITHUB_SHA" \
+            --min-os-intel "$MIN_OS_INTEL" --min-os-arm "$MIN_OS_ARM" --output notes.md
+      - name: Publish the release
+        env:
+          TAG: ${{ steps.notes.outputs.tag }}
+          LATEST: ${{ steps.notes.outputs.latest }}
+        run: |
+          if [[ "$KIND" == main ]]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-pre-release\.[0-9]+$ ]]
+            name="Orion2-Redone-${TAG#v}-macos-universal2.dmg"
+            title="Orion2 Redone $VERSION pre-release ${TAG##*.} for macOS (unofficial)"
+            flags=(--prerelease --latest=false)
+          else
+            [[ "$TAG" == "v$VERSION-mac" ]]
+            name="Orion2-Redone-$VERSION-macos-universal2.dmg"
+            title="Orion2 Redone $VERSION for macOS (unofficial)"
+            flags=("--latest=$LATEST")
+          fi
+          mkdir dist
+          cp signed/signed.dmg "dist/$name"
+          (cd dist && shasum -a 256 "$name" > "$name.sha256")
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${flags[@]}" \
+            --title "$title" --notes-file notes.md "dist/$name" "dist/$name.sha256"

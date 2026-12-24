@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: The game itself
+    url: https://github.com/orion2re/orion2re/issues
+    about: Problems with the game belong upstream. Here, only the signed Mac download (installing it, opening it).

@@ -1,0 +1,36 @@
+name: retry-mac
+
+# Starts release jobs again that GitHub cancelled because no Mac runner was free (tools/retry_mac.sh). It has
+# no secrets and builds nothing.
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  schedule:
+    - cron: '53 */3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time; at most one waits.
+concurrency:
+  group: retry-mac
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions:
+      actions: write      # to start jobs again
+      checks: read        # the message that says no runner was found
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/retry_mac.sh
