@@ -1,0 +1,40 @@
+name: Mac app
+description: A problem with installing, opening or using the signed Mac app
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These issues are only for the signed Mac app, such as installing it, opening it, or finding your original game files.
+        Please report problems with the game itself [upstream](https://github.com/orion2re/orion2re/issues).
+  - type: input
+    id: version
+    attributes:
+      label: Release
+      description: The release you downloaded
+      placeholder: v2.0.4-mac
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: Mac and macOS version
+      placeholder: M2 MacBook Air, macOS 15.5
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where your original game files are from
+      options:
+        - GOG
+        - Steam
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead. Do not attach original game files.
+    validations:
+      required: true
