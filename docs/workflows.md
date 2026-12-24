@@ -26,7 +26,7 @@ gh workflow run release.yml -R scottso/orion2re-releases -f kind=main -f dry_run
 - An existing tag is never replaced.
 - Don't push changes to `.github/workflows` while a run waits for approval: GitHub may then refuse to create the tag at the run's commit.
 
-The schedule is off. Turn it on (the comment at the top of `release.yml`) only after the fork's own schedule is off, or both build the same thing. Scheduled builds wait for the same approval. A build that failed or was rejected is not tried again by the schedule until upstream has something newer.
+It also runs once a day (10:30 PM UTC-5, often later): one run checks upstream's `main`, one its releases. Scheduled builds wait for the same approval. The fork's own release workflow was turned off on 2026-12-24; don't turn it on again, or both build the same thing. A build that failed or was rejected is not tried again by the schedule until upstream has something newer.
 
 ## `retry-mac.yml`
 

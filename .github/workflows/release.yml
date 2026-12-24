@@ -15,11 +15,12 @@ run-name: >-
   ${{ inputs.dry_run && 'Dry run: ' || '' }}${{ github.event_name == 'schedule' && (github.event.schedule == '35 3 * * *' && 'release' || 'main') || inputs.kind }} ${{ inputs.version }}
 
 on:
-  # No schedule yet: scottso/orion2re still has its own, and both would build the same thing.
-  # The plan job already understands these two entries (the second one is for releases):
-  # schedule:
-  #   - cron: '30 3 * * *'
-  #   - cron: '35 3 * * *'
+  schedule:
+    # Once a day: 10:30 PM at UTC-5, 11:30 PM during daylight saving time. GitHub can start scheduled runs
+    # late. The first entry checks upstream main, the second upstream releases. They are separate runs, so
+    # one of each kind can wait for approval at the same time.
+    - cron: '30 3 * * *'
+    - cron: '35 3 * * *'
   workflow_dispatch:
     inputs:
       kind:
