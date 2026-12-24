@@ -32,6 +32,10 @@ It also runs once a day (10:30 PM UTC-5, often later): one run checks upstream's
 
 Starts jobs again that never got a Mac runner, at most 8 attempts in all. Other failures are left alone. A sign job that is started again needs a new approval.
 
+## Without a runner
+
+`tools/release_local.sh` makes the same release on an Apple silicon Mac, with the same scripts and checks. `build release 2.0.4` (or `build main`) tests, builds, signs and notarizes, and publishes nothing. `publish FOLDER` shows what would be published; adding the tag publishes it. Cancel a waiting run for the same version first.
+
 ## Settings
 
 Environment `signing`: required reviewer `scottso`, no admin bypass, deployment branch `main` only. A real run stops at the plan if this is not so. Secrets: `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_TEAM_ID`, `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`.
