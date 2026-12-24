@@ -146,8 +146,11 @@ def run_states(runs, exclude_run_id=None):
     return states
 
 
-def decide_main(event, dry_run, upstream_main, builds, states, is_ancestor, release_commit):
+def decide_main(event, dry_run, upstream_main, version, release_version, builds, states, is_ancestor, release_commit):
     """Whether a pre-release is due: {"todo": bool, "reason": str, "cancel": [run ids]}.
+
+    version: VERSION at upstream_main. Until it is newer than the latest release, a pre-release would
+    be named like something older than that release, so there is none.
 
     is_ancestor(a, b): a is b or an ancestor of b (commits in the local clone).
     """
@@ -162,6 +165,9 @@ def decide_main(event, dry_run, upstream_main, builds, states, is_ancestor, rele
         return no("A run for this upstream commit is already waiting or running.")
     if is_ancestor(upstream_main, release_commit):
         return no("Upstream main has nothing newer than the latest stable release.")
+    if version_key(version) <= version_key(release_version):
+        return no(f"Upstream main still says {version}, and the latest release is {release_version}. Pre-releases start again "
+                  "when upstream raises VERSION.")
     if any(is_ancestor(upstream_main, build["upstream"]) for build in builds):
         return no("Upstream main has no commit that a published pre-release lacks.")
     if event == "schedule" and state == "blocked":
@@ -392,8 +398,9 @@ def cmd_plan(args):
         builds = main_builds(releases)
         for build in builds:
             ensure_commit(url, build["upstream"])
-        decision = decide_main(args.event, args.dry_run, upstream_sha, builds, states, is_ancestor, release_commit)
-        version = upstream_version(upstream_sha)
+        release_version, version = version, upstream_version(upstream_sha)
+        decision = decide_main(args.event, args.dry_run, upstream_sha, version, release_version, builds, states,
+                               is_ancestor, release_commit)
         tag = f"v{version}-pre-release.{next_main_number(version, tags)}"
     else:
         upstream_sha, tag = release_commit, f"v{version}-mac"

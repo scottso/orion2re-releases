@@ -90,6 +90,9 @@ cmd_build() {
     upstream_sha=$(printf '%s\n' "$plan" | field upstream_sha)
     upstream_tag=$(printf '%s\n' "$plan" | field upstream_tag)
     [[ "$upstream_sha" =~ ^[0-9a-f]{40}$ ]] && [ -n "$tag" ] || die "the plan is incomplete"
+    # The plan is a dry run, which always builds; the rule of release_plan.py's decide_main applies here too.
+    [ "$kind" = release ] || [ "v$version" != "$upstream_tag" ] ||
+        die "upstream main still says $version, the latest release; pre-releases start again when upstream raises VERSION"
     mkdir -p out
     work=$(mktemp -d "$here/out/$tag-XXXXXX")
     src="$work/src"

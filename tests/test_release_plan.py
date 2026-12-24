@@ -105,8 +105,8 @@ class History(unittest.TestCase):
 OLD = "0" * 40
 
 
-def decide(event="schedule", dry=False, main=B, builds=(), states=None, release_commit=OLD):
-    return plan.decide_main(event, dry, main, list(builds), states or {}, ancestry(OLD, A, B, C), release_commit)
+def decide(event="schedule", dry=False, main=B, builds=(), states=None, release_commit=OLD, version="2.0.4"):
+    return plan.decide_main(event, dry, main, version, "2.0.3", list(builds), states or {}, ancestry(OLD, A, B, C), release_commit)
 
 
 class DecideMain(unittest.TestCase):
@@ -119,6 +119,12 @@ class DecideMain(unittest.TestCase):
             self.assertFalse(decide(event, builds=[self.BUILT_B])["todo"])
             self.assertFalse(decide(event, main=A, builds=[self.BUILT_B])["todo"])
             self.assertFalse(decide(event, release_commit=B)["todo"])
+
+    def test_no_pre_release_until_the_version_is_newer_than_the_release(self):
+        for event in ("schedule", "workflow_dispatch"):
+            for version, todo in (("2.0.2", False), ("2.0.3", False), ("2.0.4", True), ("2.0.10", True), ("2.1.0", True)):
+                self.assertEqual(decide(event, main=C, version=version)["todo"], todo, version)
+        self.assertTrue(decide("workflow_dispatch", True, version="2.0.3")["todo"])
 
     def test_a_failed_commit_is_only_retried_by_hand(self):
         states = {("main", C): {"state": "blocked", "waiting": []}}

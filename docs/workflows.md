@@ -21,7 +21,7 @@ gh workflow run release.yml -R scottso/orion2re-releases -f kind=main -f dry_run
 ```
 
 - `release` builds upstream's stable release `vX.Y.Z` as `vX.Y.Z-mac`, marked Latest unless a newer one exists.
-- `main` builds the newest commit of upstream's `main` as `vX.Y.Z-pre-release.N`, where X.Y.Z is its `VERSION`. It does nothing if a pre-release or the latest upstream release already has that commit.
+- `main` builds the newest commit of upstream's `main` as `vX.Y.Z-pre-release.N`, where X.Y.Z is its `VERSION`. It does nothing if a pre-release or the latest upstream release already has that commit, or while `VERSION` is not newer than the latest release (`v2.0.4-pre-release.N` would look older than `v2.0.4-mac`). Pre-releases start again when upstream raises `VERSION`. A dry run always builds.
 - The releases of the fork `scottso/orion2re`, which made these builds before, still count for numbering and for "What's new".
 - An existing tag is never replaced.
 - Don't push changes to `.github/workflows` while a run waits for approval: GitHub may then refuse to create the tag at the run's commit.
